@@ -12,6 +12,7 @@
                 "strictNullChecks": true,
                 "strictFunctionTypes": true,
                 "allowUnreachableCode": false,
+                "skipLibCheck": true,
         },
         "include": ["./client", "./server"],
 }
