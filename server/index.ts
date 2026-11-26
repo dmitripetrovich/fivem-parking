@@ -1,62 +1,105 @@
-import { onClientCallback } from "@overextended/ox_lib/server";
 import "./commands";
-import { getVehicleByPlate, getOwnedVehicles, countAllVehicles, resetOutsideVehicles, setVehicleStatus, type VehicleStatus } from "./db";
+import { countAllVehicles, countOwnedVehicles, deleteVehicle, getOwnedVehicles, getVehicleByPlate, insertVehicle, resetOutsideVehicles, setVehicleOwner, setVehicleStatus, type Vehicle, type VehicleStatus } from "./db";
 import { garage } from "./garage/class";
+import { Config, describe, getPlayerLicense, guard, isValidModelName, isValidVehicleType } from "./utils";
+
+const findByPlate = async (plate: unknown): Promise<Vehicle | null> => typeof plate === "string" && plate ? getVehicleByPlate(plate.trim()) : null;
 
 on("onResourceStart", async (resourceName: string) => {
         if (resourceName !== GetCurrentResourceName()) return;
-        const [reset, total] = await Promise.all([resetOutsideVehicles(), countAllVehicles()]);
-        console.log(`Loaded ${total} vehicle(s).`);
-        if (reset > 0) console.log(`Reset ${reset} ghost vehicle(s) to stored.`);
+        try {
+                const [reset, total] = await Promise.all([resetOutsideVehicles(), countAllVehicles()]);
+                console.log(`Loaded ${total} vehicle(s).`);
+                if (reset > 0) console.log(`Reset ${reset} ghost vehicle(s) to stored.`);
+        } catch (err) {
+                console.error(`[fivem-parking] could not read parking_vehicles, has schema.sql been imported? ${describe(err)}`);
+        }
 });
 
 on("onResourceStop", (resourceName: string) => {
         if (resourceName !== GetCurrentResourceName()) return;
-        garage.cleanupSpawnedEntities();
+        const entities = [...garage.spawnedEntities.keys()];
+        garage.spawnedEntities.clear();
+        for (const entity of entities) {
+                if (DoesEntityExist(entity)) DeleteEntity(entity);
+        }
 });
 
 on("playerDropped", () => {
-        garage.clearCooldown(source);
+        garage.cooldowns.delete(source);
+        garage.lastRequest.delete(source);
 });
 
 exports("impoundVehicle", async (plate: string): Promise<boolean> => {
-        if (typeof plate !== "string" || !plate) return false;
-        const vehicle = await getVehicleByPlate(plate.trim());
+        const vehicle = await findByPlate(plate);
         if (!vehicle) return false;
         await setVehicleStatus(vehicle.id, "impound");
+        const entity = garage.findSpawnedEntity(vehicle.id);
+        if (entity !== undefined) {
+                garage.spawnedEntities.delete(entity);
+                if (DoesEntityExist(entity)) DeleteEntity(entity);
+        }
         return true;
 });
 
-exports("getVehicleByPlate", async (plate: string) => {
-        if (typeof plate !== "string" || !plate) return null;
-        return getVehicleByPlate(plate.trim());
+exports("getVehicleByPlate", (plate: string) => findByPlate(plate));
+
+exports("getPlayerVehicles", async (target: number | string) => {
+        const license = typeof target === "number" ? getPlayerLicense(target) : typeof target === "string" && target.trim() && target.trim().length <= 50 ? target.trim() : null;
+        return license ? getOwnedVehicles(license) : [];
 });
 
-exports("getPlayerVehicles", async (license: string) => {
-        if (typeof license !== "string" || !license) return [];
-        return getOwnedVehicles(license.trim());
-});
-
-exports("setVehicleStatus", async (plate: string, status: string): Promise<boolean> => {
-        if (typeof plate !== "string" || !plate) return false;
+exports("setVehicleStatus", async (plate: string, status: string, entity?: number): Promise<boolean> => {
         if (!["stored", "outside", "impound"].includes(status)) return false;
-        const vehicle = await getVehicleByPlate(plate.trim());
+        const vehicle = await findByPlate(plate);
         if (!vehicle) return false;
         await setVehicleStatus(vehicle.id, status as VehicleStatus);
+        const registered = status === "outside" && typeof entity === "number" && DoesEntityExist(entity) ? entity : undefined;
+        const tracked = garage.findSpawnedEntity(vehicle.id);
+        if (tracked !== undefined && tracked !== registered && (status !== "outside" || registered !== undefined)) {
+                garage.spawnedEntities.delete(tracked);
+                if (DoesEntityExist(tracked)) DeleteEntity(tracked);
+        }
+        if (registered !== undefined) garage.spawnedEntities.set(registered, vehicle.id);
         return true;
 });
 
-exports("isVehicleOutside", async (plate: string): Promise<boolean> => {
-        if (typeof plate !== "string" || !plate) return false;
-        const vehicle = await getVehicleByPlate(plate.trim());
-        if (!vehicle) return false;
-        return vehicle.stored === "outside";
+exports("isVehicleOutside", async (plate: string): Promise<boolean> => (await findByPlate(plate))?.stored === "outside");
+
+exports("addVehicle", async (target: number | string, model: string, type?: string): Promise<{ id: number; plate: string } | null> => {
+        const license = typeof target === "number" ? getPlayerLicense(target) : typeof target === "string" && target.trim() && target.trim().length <= 50 ? target.trim() : null;
+        if (!license || !isValidModelName(model) || !isValidVehicleType(type ?? "automobile")) return null;
+        if (Config.Garage.MaxVehicles > 0 && (await countOwnedVehicles(license)) >= Config.Garage.MaxVehicles) return null;
+        const plate = await garage.generateUniquePlate();
+        if (!plate) return null;
+        const id = await insertVehicle(plate, license, model, type ?? "automobile");
+        return id ? { id, plate } : null;
 });
 
-onClientCallback("fivem-parking:server:returnVehicle", async (src: number, vehicleId: number) => {
-        return garage.returnVehicle(src, { vehicleId });
+exports("removeVehicle", async (plate: string): Promise<boolean> => {
+        const vehicle = await findByPlate(plate);
+        if (!vehicle || !(await deleteVehicle(vehicle.plate))) return false;
+        const entity = garage.findSpawnedEntity(vehicle.id);
+        if (entity !== undefined) {
+                garage.spawnedEntities.delete(entity);
+                if (DoesEntityExist(entity)) DeleteEntity(entity);
+        }
+        return true;
 });
 
-onClientCallback("fivem-parking:server:spawnVehicle", async (src: number, vehicleId: number) => {
-        return garage.spawnVehicle(src, { vehicleId });
+exports("setVehicleOwner", async (plate: string, target: number | string): Promise<boolean> => {
+        const license = typeof target === "number" ? getPlayerLicense(target) : typeof target === "string" && target.trim() && target.trim().length <= 50 ? target.trim() : null;
+        const vehicle = license ? await findByPlate(plate) : null;
+        if (!license || !vehicle) return false;
+        if (vehicle.owner === license) return true;
+        if (Config.Garage.MaxVehicles > 0 && (await countOwnedVehicles(license)) >= Config.Garage.MaxVehicles) return false;
+        return setVehicleOwner(vehicle.id, license);
+});
+
+onNet("fivem-parking:server:returnVehicle", (vehicleId: number) => {
+        void guard(source, () => garage.returnVehicle(source, vehicleId));
+});
+
+onNet("fivem-parking:server:spawnVehicle", (vehicleId: number) => {
+        void guard(source, () => garage.spawnVehicle(source, vehicleId));
 });

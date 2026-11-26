@@ -1,3 +1,5 @@
+import type { VehicleProperties } from "@overextended/ox_lib/server";
+
 export type VehicleStatus = "stored" | "outside" | "impound";
 
 export type Vehicle = {
@@ -9,40 +11,39 @@ export type Vehicle = {
         stored: VehicleStatus;
 };
 
-const ox = exports.oxmysql;
+const execute = <T>(method: "query" | "single" | "insert" | "update", sql: string, params: unknown[] = []): Promise<T> => new Promise((resolve, reject) => exports.oxmysql[method](sql, params, (result: T, error?: string) => error ? reject(new Error(error)) : resolve(result), GetCurrentResourceName(), true));
 
-const query = <T>(sql: string, params: unknown[] = []): Promise<T[]> => new Promise((resolve, reject) => ox.query(sql, params, (result: T[] | null) => result !== null ? resolve(result) : reject(new Error(`Query returned null: ${sql}`))));
+const count = async (sql: string, params: unknown[] = []) => (await execute<{ count: number } | null>("single", sql, params))?.count ?? 0;
 
-const single = <T>(sql: string, params: unknown[] = []): Promise<T | null> => new Promise((resolve, reject) => ox.single(sql, params, (result: T | null | undefined) => result !== undefined ? resolve(result) : reject(new Error(`Query returned undefined: ${sql}`))));
+const changed = async (sql: string, params: unknown[] = []) => (await execute<number>("update", sql, params)) > 0;
 
-const insert = (sql: string, params: unknown[] = []): Promise<number> => new Promise((resolve, reject) => ox.insert(sql, params, (result: number | null) => result !== null ? resolve(result) : reject(new Error(`Insert returned null: ${sql}`))));
+export const getVehicle = (id: number) => execute<Vehicle | null>("single", `SELECT id, plate, owner, model, type, stored FROM parking_vehicles WHERE id = ? LIMIT 1`, [id]);
 
-const update = (sql: string, params: unknown[] = []): Promise<number> => new Promise((resolve, reject) => ox.update(sql, params, (result: number | null) => result !== null ? resolve(result) : reject(new Error(`Update returned null: ${sql}`))));
+export const getVehicleByPlate = (plate: string) => execute<Vehicle | null>("single", `SELECT id, plate, owner, model, type, stored FROM parking_vehicles WHERE plate = ? LIMIT 1`, [plate]);
 
-export const getVehicle = (id: number) => single<Vehicle>(`SELECT id, plate, owner, model, type, stored FROM parking_vehicles WHERE id = ? LIMIT 1`, [id]);
+export const getOwnedVehicles = (owner: string) => execute<Vehicle[]>("query", `SELECT id, plate, owner, model, type, stored FROM parking_vehicles WHERE owner = ? ORDER BY id ASC`, [owner]);
 
-export const getVehicleByPlate = (plate: string) => single<Vehicle>(`SELECT id, plate, owner, model, type, stored FROM parking_vehicles WHERE plate = ? LIMIT 1`, [plate]);
+export const plateExists = async (plate: string) => (await count("SELECT COUNT(*) as count FROM parking_vehicles WHERE plate = ?", [plate])) > 0;
 
-export const plateExists = async (plate: string) => (await single<{ id: number }>("SELECT id FROM parking_vehicles WHERE plate = ? LIMIT 1", [plate])) !== null;
+export const countAllVehicles = () => count("SELECT COUNT(*) as count FROM parking_vehicles");
 
-export const countAllVehicles = async () => (await single<{ count: number }>("SELECT COUNT(*) as count FROM parking_vehicles", []))?.count ?? 0;
+export const countOwnedVehicles = (owner: string) => count("SELECT COUNT(*) as count FROM parking_vehicles WHERE owner = ?", [owner]);
 
-export const getOwnedVehicles = (owner: string) => query<Vehicle>(`SELECT id, plate, owner, model, type, stored FROM parking_vehicles WHERE owner = ? ORDER BY id ASC`, [owner]);
+export const setVehicleStatus = (id: number, status: VehicleStatus) => changed("UPDATE parking_vehicles SET stored = ? WHERE id = ?", [status, id]);
 
-export const setVehicleStatus = async (id: number, status: VehicleStatus) => (await update("UPDATE parking_vehicles SET stored = ? WHERE id = ?", [status, id])) > 0;
+export const setVehicleStatusAtomic = (id: number, newStatus: VehicleStatus, expectedStatus: VehicleStatus) => changed("UPDATE parking_vehicles SET stored = ? WHERE id = ? AND stored = ?", [newStatus, id, expectedStatus]);
 
-export const setVehicleStatusAtomic = async (id: number, newStatus: VehicleStatus, expectedStatus: VehicleStatus) => (await update("UPDATE parking_vehicles SET stored = ? WHERE id = ? AND stored = ?", [newStatus, id, expectedStatus])) > 0;
+export const setVehicleOwner = (id: number, owner: string) => changed("UPDATE parking_vehicles SET owner = ? WHERE id = ?", [owner, id]);
 
-export const resetOutsideVehicles = () => update("UPDATE parking_vehicles SET stored = 'stored' WHERE stored = 'outside'");
+export const storeParkedVehicle = (id: number, type: string, properties: string | null) => properties === null ? changed("UPDATE parking_vehicles SET stored = 'stored', type = ? WHERE id = ? AND stored = 'outside'", [type, id]) : changed("UPDATE parking_vehicles SET stored = 'stored', type = ?, properties = ? WHERE id = ? AND stored = 'outside'", [type, properties, id]);
 
-export const insertVehicle = (plate: string, owner: string, model: string, type: string = "automobile", stored: VehicleStatus = "stored") => insert("INSERT INTO parking_vehicles (plate, owner, model, type, stored) VALUES (?, ?, ?, ?, ?)", [plate, owner, model, type, stored]);
+export const resetOutsideVehicles = () => execute<number>("update", "UPDATE parking_vehicles SET stored = 'stored' WHERE stored = 'outside'");
 
-export const updateVehicleType = async (id: number, type: string) => (await update("UPDATE parking_vehicles SET type = ? WHERE id = ?", [type, id])) > 0;
+export const insertVehicle = (plate: string, owner: string, model: string, type: string = "automobile", stored: VehicleStatus = "stored") => execute<number>("insert", "INSERT INTO parking_vehicles (plate, owner, model, type, stored) VALUES (?, ?, ?, ?, ?)", [plate, owner, model, type, stored]);
 
-export const countOwnedVehicles = async (owner: string) => (await single<{ count: number }>("SELECT COUNT(*) as count FROM parking_vehicles WHERE owner = ?", [owner]))?.count ?? 0;
+export const getVehicleProperties = async (id: number): Promise<VehicleProperties | null> => {
+        const properties = (await execute<{ properties: string | VehicleProperties | null } | null>("single", "SELECT properties FROM parking_vehicles WHERE id = ?", [id]))?.properties ?? null;
+        return typeof properties === "string" ? JSON.parse(properties) : properties;
+};
 
-export const getVehicleProperties = async (id: number) => (await single<{ properties: string | null }>("SELECT properties FROM parking_vehicles WHERE id = ?", [id]))?.properties ?? null;
-
-export const saveVehicleProperties = (id: number, properties: string) => update("UPDATE parking_vehicles SET properties = ? WHERE id = ?", [properties, id]);
-
-export const deleteVehicle = async (plate: string) => (await update("DELETE FROM parking_vehicles WHERE plate = ?", [plate])) > 0;
+export const deleteVehicle = (plate: string) => changed("DELETE FROM parking_vehicles WHERE plate = ?", [plate]);

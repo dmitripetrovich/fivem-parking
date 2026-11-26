@@ -1,4 +1,4 @@
-import { cache, registerContext, showContext, onServerCallback, triggerServerCallback, getVehicleProperties } from "@overextended/ox_lib/client";
+import { cache, getVehicleProperties, onServerCallback, registerContext, showContext } from "@overextended/ox_lib/client";
 
 type VehicleStatus = "stored" | "outside" | "impound";
 type Vehicle = { id: number; plate: string; model: string; stored: VehicleStatus };
@@ -10,7 +10,7 @@ onServerCallback("fivem-parking:client:getVehicleProperties", () => {
         return getVehicleProperties(cache.vehicle);
 });
 
-onServerCallback("fivem-parking:client:listVehicles", (vehicles: Vehicle[], title?: string, readonly?: boolean) => {
+onNet("fivem-parking:client:listVehicles", (vehicles: Vehicle[], title?: string | null, readonly?: boolean) => {
         const options = vehicles.map((vehicle) => {
                 const stored = vehicle.stored === "stored";
                 const state = !readonly && (stored || vehicle.stored === "impound");
@@ -24,10 +24,7 @@ onServerCallback("fivem-parking:client:listVehicles", (vehicles: Vehicle[], titl
                                 },
                         ],
                         disabled: !state,
-                        onSelect: state ? async () => {
-                                if (stored) return triggerServerCallback("fivem-parking:server:spawnVehicle", 10000, vehicle.id);
-                                triggerServerCallback("fivem-parking:server:returnVehicle", 10000, vehicle.id);
-                        } : undefined,
+                        onSelect: state ? () => emitNet(stored ? "fivem-parking:server:spawnVehicle" : "fivem-parking:server:returnVehicle", vehicle.id) : undefined,
                 };
         });
 

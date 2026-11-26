@@ -9,8 +9,8 @@ const MANIFEST_DEFAULTS = {
         game: "gta5",
         node_version: "22",
         shared_scripts: ["@ox_lib/init.lua"],
-        client_scripts: ["dist/client/*.js"],
-        server_scripts: ["dist/server/*.js"],
+        client_scripts: ["dist/client.js"],
+        server_scripts: ["dist/server.js"],
         dependencies: ["/server:12913", "/onesync", "oxmysql", "ox_lib"],
 };
 
@@ -31,9 +31,7 @@ function addTable(lines, title, items) {
 
 function generateManifest() {
         const pkg = JSON.parse(readFileSync("package.json", "utf8"));
-
         const lines = [];
-
         addField(lines, "fx_version", MANIFEST_DEFAULTS.fx_version);
         addField(lines, "game", MANIFEST_DEFAULTS.game);
         addField(lines, "name", pkg.name);
@@ -42,14 +40,11 @@ function generateManifest() {
         addField(lines, "version", pkg.version);
         addField(lines, "repository", pkg.repository?.url);
         addField(lines, "node_version", MANIFEST_DEFAULTS.node_version);
-
         addTable(lines, "shared_scripts", MANIFEST_DEFAULTS.shared_scripts);
         addTable(lines, "client_scripts", MANIFEST_DEFAULTS.client_scripts);
         addTable(lines, "server_scripts", MANIFEST_DEFAULTS.server_scripts);
         addTable(lines, "dependencies", MANIFEST_DEFAULTS.dependencies);
-
         const manifest = lines.join("\n");
-
         if (dry) {
                 console.log(manifest);
         } else {
@@ -60,7 +55,7 @@ function generateManifest() {
 
 async function build(development) {
         const ctx = await context({
-                entryPoints: ["./client/index.ts", "./server/index.ts"],
+                entryPoints: { client: "./client/index.ts", server: "./server/index.ts" },
                 outdir: "./dist",
                 platform: "node",
                 target: "node22",
@@ -83,7 +78,6 @@ async function build(development) {
                         },
                 ],
         });
-
         if (development) {
                 await ctx.watch();
                 console.log("Watching for changes...");
